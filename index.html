@@ -222,6 +222,9 @@ tfoot th{background:var(--soft);color:var(--ink);font-size:13px}
  .top{flex-wrap:wrap}.search{max-width:none;order:9;flex-basis:100%}.top .grow{display:none}
 }
 
+/* صلاحية مشاهد: إخفاء أزرار التعديل */
+body.readonly [data-act="co-new"],body.readonly [data-act="co-edit"],body.readonly [data-act="ctr-new"],body.readonly [data-act="ctr-edit"],body.readonly [data-act="ctr-renew"],body.readonly [data-act="col-new"],body.readonly [data-act="col-void"],body.readonly [data-act="inst-edit"],body.readonly [data-act="inst-add"],body.readonly [data-act="inst-cancel"],body.readonly [data-act="att-new"],body.readonly [data-act="fu-log"],body.readonly [data-act="backup-restore"],body.readonly [data-act="demo-reset"],body.readonly [data-act="logo-clear"],body.readonly #restore-file,body.readonly label:has(#restore-file),body.readonly #prefs-form .foot .btn:not([type=button]){display:none!important}
+
 </style>
 </head>
 <body>
@@ -235,10 +238,12 @@ tfoot th{background:var(--soft);color:var(--ink);font-size:13px}
 <script>
 /* إعدادات الحفظ السحابي (Supabase) — انسخ القيمتين من لوحة Supabase:
    Project Settings > API > Project URL و anon public key
+   teamMode: true = بيانات مشتركة لفريق، ولا يدخل إلا البريد المضاف في قائمة المستخدمين.
    اتركهما فارغين لتشغيل التطبيق بحفظ محلي في المتصفح فقط. */
 window.HASSIL_CONFIG = {
   supabaseUrl: "",
-  supabaseAnonKey: ""
+  supabaseAnonKey: "",
+  teamMode: true
 };
 
 </script>
@@ -529,13 +534,16 @@ window.HASSIL_CONFIG = {
 
   /* Supabase: جدول records واحد + حاوية ملفات خاصة hassil. الصلاحيات (RLS) تحصر كل مستخدم بسجلاته */
   class SupabaseStore {
-    constructor(sb, uid, ws) { this.kind = "supabase"; this.sb = sb; this.uid = uid; this.ws = ws; this.bucket = "hassil"; }
+    constructor(sb, uid, ws, team) {
+      this.kind = "supabase"; this.sb = sb; this.uid = uid; this.ws = ws; this.bucket = "hassil"; this.team = !!team;
+      this.table = this.team ? "team_records" : "records"; this.conflict = this.team ? "ws,coll,id" : "user_id,ws,coll,id";
+    }
     async init() { return this; }
     err(e, what) { const m = (e && e.message) || ""; if (/fetch|network/i.test(m)) return new Error("لا يوجد اتصال بالإنترنت؛ لم يُحفظ " + what); return new Error("تعذر " + what + ": " + m); }
     async all(c) {
       const out = [];
       for (let from = 0; ; from += 1000) {
-        const { data, error } = await this.sb.from("records").select("data").eq("ws", this.ws).eq("coll", c).order("id").range(from, from + 999);
+        const { data, error } = await this.sb.from(this.table).select("data").eq("ws", this.ws).eq("coll", c).order("id").range(from, from + 999);
         if (error) throw this.err(error, "قراءة البيانات");
         out.push(...data.map(r => r.data));
         if (data.length < 1000) break;
@@ -543,13 +551,15 @@ window.HASSIL_CONFIG = {
       return out;
     }
     async put(c, obj) {
-      const { error } = await this.sb.from("records").upsert({ user_id: this.uid, ws: this.ws, coll: c, id: String(obj.id), data: JSON.parse(JSON.stringify(obj)), updated_at: new Date().toISOString() }, { onConflict: "user_id,ws,coll,id" });
+      const row = { ws: this.ws, coll: c, id: String(obj.id), data: JSON.parse(JSON.stringify(obj)), updated_at: new Date().toISOString() };
+      if (this.team) row.updated_by = this.uid; else row.user_id = this.uid;
+      const { error } = await this.sb.from(this.table).upsert(row, { onConflict: this.conflict });
       if (error) throw this.err(error, "الحفظ");
     }
-    async del(c, id) { const { error } = await this.sb.from("records").delete().eq("ws", this.ws).eq("coll", c).eq("id", String(id)); if (error) throw this.err(error, "الحذف"); }
-    async clear() { const { error } = await this.sb.from("records").delete().eq("ws", this.ws); if (error) throw this.err(error, "مسح البيانات"); }
+    async del(c, id) { const { error } = await this.sb.from(this.table).delete().eq("ws", this.ws).eq("coll", c).eq("id", String(id)); if (error) throw this.err(error, "الحذف"); }
+    async clear() { const { error } = await this.sb.from(this.table).delete().eq("ws", this.ws); if (error) throw this.err(error, "مسح البيانات"); }
     async putFile(blob, type) {
-      const ref = `${this.uid}/${this.ws}/${H.uid()}`;
+      const ref = `${this.team ? "team" : this.uid}/${this.ws}/${H.uid()}`;
       const { error } = await this.sb.storage.from(this.bucket).upload(ref, blob, { contentType: type || blob.type || "application/octet-stream", upsert: false });
       if (error) throw this.err(error, "رفع الملف");
       return ref;
@@ -660,7 +670,7 @@ const emptyData = () => Object.fromEntries(HStore.COLLS.map(c => [c, []]));
 const S = { ws: "real", page: "dashboard", store: null, cloud: false, caps: {}, data: emptyData(), settings: { ...DEFAULT_SETTINGS }, rows: [], today: H.today(), loadedAt: null,
   ui: { companyId: null, chartYear: null, upcoming: 30, perfSort: "desc", search: "", inst: {}, arr: {}, col: {}, ctr: {}, audit: {}, notif: "all", report: {} }, fallbackReason: "" };
 
-const storeLabel = () => S.mode === "supabase" ? "قاعدة بياناتك السحابية الخاصة، وتتزامن بين أجهزتك" : S.mode === "claude" ? "حسابك على Claude، وتتزامن بين أجهزتك" : "هذا المتصفح فقط (IndexedDB)";
+const storeLabel = () => S.mode === "supabase" ? (S.team ? "قاعدة البيانات السحابية للفريق، ولا يدخلها إلا من تضيفه" : "قاعدة بياناتك السحابية الخاصة، وتتزامن بين أجهزتك") : S.mode === "claude" ? "حسابك على Claude، وتتزامن بين أجهزتك" : "هذا المتصفح فقط (IndexedDB)";
 const byId = (coll, id) => S.data[coll].find(x => x.id === id);
 const company = id => byId("companies", id);
 const contract = id => byId("contracts", id);
@@ -688,14 +698,14 @@ async function bootCaps() {
     S.sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true } });
     const { data } = await S.sb.auth.getSession();
     S.sbUser = data && data.session ? data.session.user : null;
-    S.mode = "supabase"; S.cloud = true;
+    S.mode = "supabase"; S.cloud = true; S.team = !!cfg.teamMode;
     return;
   }
   if (!S.cloud) S.fallbackReason = window.claude ? "لم يتوفر الحفظ السحابي في هذا العرض (قد تكون غير مسجّل الدخول)" : "لم يُضبط الحفظ السحابي (ملف config.js)";
 }
 async function openWorkspace(ws) {
   S.ws = ws;
-  let store = S.mode === "supabase" ? new HStore.SupabaseStore(S.sb, S.sbUser.id, ws) : S.mode === "claude" ? new HStore.CloudStore(S.caps.db, S.caps.assets, S.caps.uid, ws) : new HStore.LocalStore(ws);
+  let store = S.mode === "supabase" ? new HStore.SupabaseStore(S.sb, S.sbUser.id, ws, S.team) : S.mode === "claude" ? new HStore.CloudStore(S.caps.db, S.caps.assets, S.caps.uid, ws) : new HStore.LocalStore(ws);
   await store.init();
   S.store = store;
   await loadAll();
@@ -1458,9 +1468,18 @@ PAGES.backup = function () {
 };
 
 /* ---------- الإعدادات ---------- */
+const ROLE = { admin: "مسؤول", editor: "محرر", viewer: "مشاهد" };
+function membersCard() {
+  if (!(S.mode === "supabase" && S.team)) return "";
+  if (!S.isAdmin) return `<section class="card" style="margin-bottom:16px"><h2>صلاحيتك: ${esc(ROLE[S.role] || "")}</h2><p class="muted" style="margin-bottom:0">${S.readOnly ? "يمكنك الاطلاع على البيانات والتقارير وتصديرها فقط." : "يمكنك إضافة البيانات وتعديلها وتسجيل التحصيلات."} إدارة المستخدمين للمسؤول فقط.</p></section>`;
+  const me = (S.sbUser.email || "").toLowerCase();
+  return `<section class="card" style="margin-bottom:16px"><div class="card-h"><div><h2>المستخدمون والصلاحيات</h2><small>لا يدخل النظام إلا البريد المضاف هنا، حتى لو كان معه الرابط</small></div><div class="row-acts"><button class="btn ghost sm" data-act="members-load">تحديث</button><button class="btn sm" data-act="member-add">${ic("plus")} إضافة مستخدم</button></div></div>
+  ${S.members ? table([{ h: "البريد", f: x => `<span class="num">${esc(x.email)}</span>` }, { h: "الصلاحية", f: x => x.email === me ? pill("approved", "مسؤول (أنت)") : `<select data-role-for="${esc(x.email)}" aria-label="صلاحية ${esc(x.email)}" style="min-height:36px;border:1px solid var(--line);border-radius:8px;background:var(--card);padding:0 8px">${opt(ROLE, x.role)}</select>` }, { h: "أُضيف", f: x => fd(String(x.added_at || "").slice(0, 10)) }, { h: "", f: x => x.email === me ? "" : `<button class="btn sm ghost" data-act="member-del" data-id="${esc(x.email)}">إزالة</button>` }], S.members) : `<button class="btn ghost" data-act="members-load">عرض المستخدمين</button>`}
+  <p class="muted" style="font-size:13px;margin-bottom:0">مشاهد: اطلاع وتقارير فقط · محرر: إضافة وتعديل وتحصيل · مسؤول: كل شيء + إدارة المستخدمين</p></section>`;
+}
 PAGES.prefs = function () {
   const s = S.settings;
-  return `<section class="card"><form class="form" id="prefs-form">
+  return membersCard() + `<section class="card"><form class="form" id="prefs-form">
     <label class="field">اسم المنشأة<input name="orgName" required maxlength="160" value="${esc(s.orgName)}"></label>
     <label class="field">اسم المستخدم<input name="userName" maxlength="80" value="${esc(s.userName)}"></label>
     <div class="field">الشعار<div style="display:flex;gap:10px;align-items:center"><div class="logo has-img" style="width:48px;height:48px"><img src="${esc(s.logo || DEFAULT_LOGO)}" alt="شعار"></div><label class="btn ghost sm">اختيار صورة<input type="file" id="logo-file" accept="image/png,image/jpeg,image/webp" hidden></label>${s.logo ? `<button type="button" class="btn ghost sm" data-act="logo-clear">إزالة</button>` : ""}</div></div>
@@ -2004,6 +2023,15 @@ const ACT = {
   "backup-restore": async b => { const x = byId("backups", b.dataset.id); try { await restoreFlow(await (await S.store.getFile(x.ref)).text()); } catch (e) { toast(e.message, "bad"); } },
   "backup-del": async b => { const x = byId("backups", b.dataset.id); if (await confirmBox("حذف هذه النسخة المحفوظة نهائيًا؟ النسخ المنزّلة على جهازك لا تتأثر.", { danger: true, ok: "حذف" })) { await S.store.delFile(x.ref); await del("backups", x.id); await audit("حذف نسخة احتياطية محفوظة", "نسخة احتياطية", x.id, x.createdAt); render(); } },
   "demo-reset": async () => { if (S.ws !== "demo") return; if (!(await confirmBox("سيُحذف محتوى المساحة التجريبية فقط ويعاد إنشاء الأمثلة. بياناتك الفعلية لن تتأثر.", { danger: true, ok: "إعادة الضبط" }))) return; const pm = progressModal("إعادة ضبط التجربة"); try { await S.store.clear(); await loadAll(); await seedDemo(); recompute(); await syncNotifications(true); pm.close(); refreshAll(); toast("أُعيد ضبط البيانات التجريبية", "ok"); } catch (e) { pm.close(); toast(e.message, "bad"); } },
+  "member-add": async () => {
+    const m = openModal("إضافة مستخدم", `<form class="form"><label class="field wide">البريد الإلكتروني *<input name="email" type="email" required dir="ltr"></label>
+      <label class="field wide">الصلاحية<select name="role"><option value="viewer">مشاهد: يطّلع على البيانات والتقارير فقط</option><option value="editor" selected>محرر: يضيف ويعدّل ويسجّل التحصيلات</option><option value="admin">مسؤول: كل شيء + إدارة المستخدمين</option></select></label>
+      <div class="note wide">بعد الإضافة، يفتح الشخص رابط الموقع ويضغط «إنشاء حساب جديد» بنفس البريد وكلمة مرور يختارها.</div><div class="foot"><button type="button" class="btn ghost" data-close-m>إلغاء</button><button class="btn">إضافة</button></div></form>`);
+    m.el.querySelector("form").onsubmit = async e => { e.preventDefault(); const email = e.target.email.value.trim().toLowerCase(); const { error } = await S.sb.from("team_members").insert({ email, role: e.target.role.value }); if (error) return toast(/duplicate/i.test(error.message) ? "البريد مضاف مسبقًا" : "تعذر الإضافة: " + error.message, "bad"); await audit("إضافة مستخدم", "المستخدمون", email, `${email} · ${e.target.role.value}`); m.close(); toast("أُضيف المستخدم", "ok"); loadMembers(); };
+  },
+  "member-role": async b => { const email = b.dataset.id, role = b.value; const { error } = await S.sb.from("team_members").update({ role }).eq("email", email); if (error) return toast(error.message, "bad"); await audit("تغيير صلاحية مستخدم", "المستخدمون", email, `${email} · ${role}`); toast("تم تغيير الصلاحية", "ok"); loadMembers(); },
+  "member-del": async b => { const email = b.dataset.id; if (!(await confirmBox(`إزالة صلاحية ${email}؟ لن يستطيع الدخول بعدها.`, { danger: true, ok: "إزالة" }))) return; const { error } = await S.sb.from("team_members").delete().eq("email", email); if (error) return toast(error.message, "bad"); await audit("إزالة مستخدم", "المستخدمون", email, email); toast("أُزيلت الصلاحية", "ok"); loadMembers(); },
+  "members-load": () => loadMembers(),
   signout: async () => { if (await confirmBox("تسجيل الخروج من هذا الجهاز؟ بياناتك تبقى محفوظة في السحابة.", { ok: "تسجيل الخروج" })) { await S.sb.auth.signOut(); location.reload(); } },
   "logo-clear": async () => { S.settings.logo = ""; await put("settings", { ...S.settings }); render(); },
 };
@@ -2027,6 +2055,7 @@ document.addEventListener("input", e => {
 document.addEventListener("change", async e => {
   const el = e.target;
   if (el.id === "chart-year") { S.ui.chartYear = el.value; drawChart(); }
+  if (el.dataset.roleFor) { el.dataset.id = el.dataset.roleFor; ACT["member-role"](el); }
   if (el.id === "restore-file") { const file = el.files[0]; el.value = ""; if (!file) return; if (file.size > 200 * 1024 * 1024) return toast("الملف كبير جدًا", "bad"); await restoreFlow(await file.text()); }
   if (el.id === "logo-file") {
     const file = el.files[0]; if (!file) return;
@@ -2077,6 +2106,26 @@ function afterRender() {
   if (S.focus) { const el = $(S.focus); if (el) { el.focus(); if (el.setSelectionRange && el.type !== "date" && el.type !== "month" && el.type !== "number") { const n = el.value.length; try { el.setSelectionRange(n, n); } catch {} } } S.focus = null; }
 }
 
+/* ---------- الفريق: من يُسمح له بالدخول ---------- */
+async function checkMembership() {
+  const email = (S.sbUser.email || "").toLowerCase();
+  const { data, error } = await S.sb.from("team_members").select("email,role").eq("email", email);
+  if (!error && data && data.length) { S.role = data[0].role; S.isAdmin = S.role === "admin"; S.readOnly = S.role === "viewer"; document.body.classList.toggle("readonly", S.readOnly); return true; }
+  $("#app").innerHTML = `<div class="spin"><div class="card" style="width:min(440px,92vw);text-align:start"><h2 style="margin-top:0">لا تملك صلاحية الدخول</h2>
+    <p class="muted">البريد <b class="num">${esc(email)}</b> غير مضاف لقائمة المستخدمين المسموح لهم. اطلب من مسؤول النظام إضافته، ثم سجّل الدخول من جديد.</p>
+    <button class="btn" onclick="S.sb.auth.signOut().then(()=>location.reload())">تسجيل الخروج</button></div></div>`;
+  return false;
+}
+function newPasswordForm() {
+  const m = openModal("تعيين كلمة مرور جديدة", `<form class="form"><label class="field wide">كلمة المرور الجديدة (8 أحرف على الأقل)<input name="p" type="password" minlength="8" required autocomplete="new-password" dir="ltr"></label><div class="foot"><button class="btn">حفظ</button></div></form>`);
+  m.el.querySelector("form").onsubmit = async e => { e.preventDefault(); const { error } = await S.sb.auth.updateUser({ password: e.target.p.value }); if (error) return toast(error.message, "bad"); m.close(); toast("تم تعيين كلمة المرور", "ok"); };
+}
+async function loadMembers() {
+  const { data, error } = await S.sb.from("team_members").select("email,role,added_at").order("added_at");
+  if (error) return toast("تعذر قراءة المستخدمين: " + error.message, "bad");
+  S.members = data; render();
+}
+
 /* ---------- تسجيل الدخول (Supabase) ---------- */
 function loginScreen() {
   return new Promise(resolve => {
@@ -2117,7 +2166,11 @@ function loginScreen() {
 (async function start() {
   try {
     await bootCaps();
-    if (S.mode === "supabase" && !S.sbUser) { S.sbUser = await loginScreen(); }
+    if (S.mode === "supabase") {
+      S.sb.auth.onAuthStateChange(ev => { if (ev === "PASSWORD_RECOVERY") setTimeout(newPasswordForm, 300); });
+      if (!S.sbUser) S.sbUser = await loginScreen();
+      if (S.team) { const ok = await checkMembership(); if (!ok) return; }
+    }
     let ws = "real"; try { if (localStorage.getItem("hassil-ws") === "demo") ws = "demo"; } catch {}
     try { await openWorkspace(ws); }
     catch (e) {
