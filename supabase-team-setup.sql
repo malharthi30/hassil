@@ -59,3 +59,14 @@ create policy "hassil team delete" on storage.objects for delete to authenticate
 -- 4) المسؤول الأساسي: ضع بريدك هنا (بحروف صغيرة)
 insert into public.team_members (email, role) values (lower('ضع_بريدك_هنا@example.com'), 'admin')
 on conflict (email) do update set role = 'admin';
+alter table public.team_members drop constraint if exists team_members_role_check;
+alter table public.team_members add constraint team_members_role_check check (role in ('admin','editor','contracts','viewer'));
+create or replace function public.can_write_coll(c text) returns boolean language sql stable as $$ select public.my_role() in ('admin','editor') or (public.my_role() = 'contracts' and c in ('contracts','installments','audit','notifications','attachments')) $$;
+drop policy if exists "team write" on public.team_records;
+drop policy if exists "team update" on public.team_records;
+drop policy if exists "team delete" on public.team_records;
+create policy "team write" on public.team_records for insert to authenticated with check (public.can_write_coll(coll));
+create policy "team update" on public.team_records for update to authenticated using (public.can_write_coll(coll)) with check (public.can_write_coll(coll));
+create policy "team delete" on public.team_records for delete to authenticated using (public.can_write_coll(coll));
+drop policy if exists "hassil team insert" on storage.objects;
+create policy "hassil team insert" on storage.objects for insert to authenticated with check (bucket_id = 'hassil' and public.my_role() in ('admin','editor','contracts'));

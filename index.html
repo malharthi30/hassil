@@ -225,6 +225,8 @@ tfoot th{background:var(--soft);color:var(--ink);font-size:13px}
 /* صلاحية مشاهد: إخفاء أزرار التعديل */
 body.readonly [data-act="co-new"],body.readonly [data-act="co-edit"],body.readonly [data-act="ctr-new"],body.readonly [data-act="ctr-edit"],body.readonly [data-act="ctr-renew"],body.readonly [data-act="col-new"],body.readonly [data-act="col-void"],body.readonly [data-act="inst-edit"],body.readonly [data-act="inst-add"],body.readonly [data-act="inst-cancel"],body.readonly [data-act="att-new"],body.readonly [data-act="fu-log"],body.readonly [data-act="backup-restore"],body.readonly [data-act="demo-reset"],body.readonly [data-act="logo-clear"],body.readonly #restore-file,body.readonly label:has(#restore-file),body.readonly #prefs-form .foot .btn:not([type=button]){display:none!important}
 
+body.contracts-only [data-act="co-new"],body.contracts-only [data-act="co-edit"],body.contracts-only [data-act="col-new"],body.contracts-only [data-act="col-void"],body.contracts-only [data-act="inst-edit"],body.contracts-only [data-act="inst-add"],body.contracts-only [data-act="inst-cancel"],body.contracts-only [data-act="att-new"][data-co],body.contracts-only [data-act="att-new"][data-col],body.contracts-only [data-act="fu-log"],body.contracts-only [data-act="backup-restore"],body.contracts-only [data-act="backup-del"],body.contracts-only [data-act="backup-make"],body.contracts-only [data-act="demo-reset"],body.contracts-only [data-act="logo-clear"],body.contracts-only #restore-file,body.contracts-only label:has(#restore-file),body.contracts-only #prefs-form .foot .btn:not([type=button]){display:none!important}
+
 </style>
 </head>
 <body>
@@ -984,7 +986,7 @@ async function syncNotifications(silent) {
   const have = new Set(S.data.notifications.map(n => n.key));
   const fresh = H.buildNotifications(S.rows, S.data.contracts, S.settings, S.today).filter(n => !have.has(n.key));
   const docs = fresh.map(n => ({ ...n, id: n.key, isRead: false }));
-  if (docs.length) await putMany("notifications", docs);
+  if (docs.length && !S.readOnly) await putMany("notifications", docs);
   if (!silent && docs.length && S.settings.browserNotify && window.Notification && Notification.permission === "granted") {
     try { new Notification("حصّل RCM", { body: docs.length === 1 ? docs[0].title : `${docs.length} تنبيهات جديدة` }); } catch {}
   }
@@ -1480,10 +1482,10 @@ PAGES.backup = function () {
 };
 
 /* ---------- الإعدادات ---------- */
-const ROLE = { admin: "مسؤول", editor: "محرر", viewer: "مشاهد" };
+const ROLE = { admin: "مسؤول", editor: "محرر", contracts: "مدخل عقود", viewer: "مشاهد" };
 function membersCard() {
   if (!(S.mode === "supabase" && S.team)) return "";
-  if (!S.isAdmin) return `<section class="card" style="margin-bottom:16px"><h2>صلاحيتك: ${esc(ROLE[S.role] || "")}</h2><p class="muted" style="margin-bottom:0">${S.readOnly ? "يمكنك الاطلاع على البيانات والتقارير وتصديرها فقط." : "يمكنك إضافة البيانات وتعديلها وتسجيل التحصيلات."} إدارة المستخدمين للمسؤول فقط.</p></section>`;
+  if (!S.isAdmin) return `<section class="card" style="margin-bottom:16px"><h2>صلاحيتك: ${esc(ROLE[S.role] || "")}</h2><p class="muted" style="margin-bottom:0">${S.readOnly ? "يمكنك الاطلاع على البيانات والتقارير وتصديرها فقط." : S.contractsOnly ? "يمكنك إضافة العقود وتعديلها فقط، وباقي البيانات للاطلاع." : "يمكنك إضافة البيانات وتعديلها وتسجيل التحصيلات."} إدارة المستخدمين للمسؤول فقط.</p></section>`;
   const me = (S.sbUser.email || "").toLowerCase();
   return `<section class="card" style="margin-bottom:16px"><div class="card-h"><div><h2>المستخدمون والصلاحيات</h2><small>لا يدخل النظام إلا البريد المضاف هنا، حتى لو كان معه الرابط</small></div><div class="row-acts"><button class="btn ghost sm" data-act="members-load">تحديث</button><button class="btn sm" data-act="member-add">${ic("plus")} إضافة مستخدم</button></div></div>
   ${S.members ? table([{ h: "البريد", f: x => `<span class="num">${esc(x.email)}</span>` }, { h: "الصلاحية", f: x => x.email === me ? pill("approved", "مسؤول (أنت)") : `<select data-role-for="${esc(x.email)}" aria-label="صلاحية ${esc(x.email)}" style="min-height:36px;border:1px solid var(--line);border-radius:8px;background:var(--card);padding:0 8px">${opt(ROLE, x.role)}</select>` }, { h: "أُضيف", f: x => fd(String(x.added_at || "").slice(0, 10)) }, { h: "", f: x => x.email === me ? "" : `<button class="btn sm ghost" data-act="member-del" data-id="${esc(x.email)}">إزالة</button>` }], S.members) : `<button class="btn ghost" data-act="members-load">عرض المستخدمين</button>`}
@@ -2037,7 +2039,7 @@ const ACT = {
   "demo-reset": async () => { if (S.ws !== "demo") return; if (!(await confirmBox("سيُحذف محتوى المساحة التجريبية فقط ويعاد إنشاء الأمثلة. بياناتك الفعلية لن تتأثر.", { danger: true, ok: "إعادة الضبط" }))) return; const pm = progressModal("إعادة ضبط التجربة"); try { await S.store.clear(); await loadAll(); await seedDemo(); recompute(); await syncNotifications(true); pm.close(); refreshAll(); toast("أُعيد ضبط البيانات التجريبية", "ok"); } catch (e) { pm.close(); toast(e.message, "bad"); } },
   "member-add": async () => {
     const m = openModal("إضافة مستخدم", `<form class="form"><label class="field wide">البريد الإلكتروني *<input name="email" type="email" required dir="ltr"></label>
-      <label class="field wide">الصلاحية<select name="role"><option value="viewer">مشاهد: يطّلع على البيانات والتقارير فقط</option><option value="editor" selected>محرر: يضيف ويعدّل ويسجّل التحصيلات</option><option value="admin">مسؤول: كل شيء + إدارة المستخدمين</option></select></label>
+      <label class="field wide">الصلاحية<select name="role"><option value="viewer">مشاهد: يطّلع على البيانات والتقارير فقط</option><option value="contracts">مدخل عقود: يضيف العقود ويعدّل عليها فقط</option><option value="editor" selected>محرر: يضيف ويعدّل ويسجّل التحصيلات</option><option value="admin">مسؤول: كل شيء + إدارة المستخدمين</option></select></label>
       <div class="note wide">بعد الإضافة، يفتح الشخص رابط الموقع ويضغط «إنشاء حساب جديد» بنفس البريد وكلمة مرور يختارها.</div><div class="foot"><button type="button" class="btn ghost" data-close-m>إلغاء</button><button class="btn">إضافة</button></div></form>`);
     m.el.querySelector("form").onsubmit = async e => { e.preventDefault(); const email = e.target.email.value.trim().toLowerCase(); const { error } = await S.sb.from("team_members").insert({ email, role: e.target.role.value }); if (error) return toast(/duplicate/i.test(error.message) ? "البريد مضاف مسبقًا" : "تعذر الإضافة: " + error.message, "bad"); await audit("إضافة مستخدم", "المستخدمون", email, `${email} · ${e.target.role.value}`); m.close(); toast("أُضيف المستخدم", "ok"); loadMembers(); };
   },
@@ -2122,7 +2124,7 @@ function afterRender() {
 async function checkMembership() {
   const email = (S.sbUser.email || "").toLowerCase();
   const { data, error } = await S.sb.from("team_members").select("email,role").eq("email", email);
-  if (!error && data && data.length) { S.role = data[0].role; S.isAdmin = S.role === "admin"; S.readOnly = S.role === "viewer"; document.body.classList.toggle("readonly", S.readOnly); return true; }
+  if (!error && data && data.length) { S.role = data[0].role; S.isAdmin = S.role === "admin"; S.readOnly = S.role === "viewer"; S.contractsOnly = S.role === "contracts"; document.body.classList.toggle("readonly", S.readOnly); document.body.classList.toggle("contracts-only", S.contractsOnly); return true; }
   $("#app").innerHTML = `<div class="spin"><div class="card" style="width:min(440px,92vw);text-align:start"><h2 style="margin-top:0">لا تملك صلاحية الدخول</h2>
     <p class="muted">البريد <b class="num">${esc(email)}</b> غير مضاف لقائمة المستخدمين المسموح لهم. اطلب من مسؤول النظام إضافته، ثم سجّل الدخول من جديد.</p>
     <button class="btn" onclick="S.sb.auth.signOut().then(()=>location.reload())">تسجيل الخروج</button></div></div>`;
