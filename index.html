@@ -711,6 +711,7 @@ async function openWorkspace(ws) {
   await store.init();
   S.store = store;
   await loadAll();
+  liveSync(ws);
   if (ws === "demo" && !S.data.companies.length) await seedDemo();
 }
 async function loadAll() {
@@ -727,6 +728,19 @@ async function loadAll() {
 function applyTheme() {
   const t = S.settings.theme;
   if (t === "light" || t === "dark") document.documentElement.setAttribute("data-mode", t); else document.documentElement.removeAttribute("data-mode");
+}
+
+/* التحديث اللحظي: أي تعديل من جهاز أو مستخدم آخر يظهر هنا تلقائيًا */
+function liveSync(ws) {
+  try {
+    if (S.live) { S.sb.removeChannel(S.live); S.live = null; }
+    if (S.mode !== "supabase" || !S.sb.channel) return;
+    let t;
+    S.live = S.sb.channel("hassil-" + ws).on("postgres_changes", { event: "*", schema: "public", table: S.team ? "team_records" : "records", filter: "ws=eq." + ws }, () => {
+      clearTimeout(t);
+      t = setTimeout(async () => { if (MODALS.length) return; try { await loadAll(); refreshAll(); } catch {} }, 700);
+    }).subscribe();
+  } catch (e) { console.warn("live sync off", e); }
 }
 
 /* كتابة سجل وتحديث الذاكرة */

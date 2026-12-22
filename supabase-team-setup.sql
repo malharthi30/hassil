@@ -42,6 +42,9 @@ create policy "team write"  on public.team_records for insert to authenticated w
 create policy "team update" on public.team_records for update to authenticated using (public.can_write()) with check (public.can_write());
 create policy "team delete" on public.team_records for delete to authenticated using (public.can_write());
 
+-- تفعيل التحديث اللحظي بين الأجهزة
+do $$ begin alter publication supabase_realtime add table public.team_records; exception when duplicate_object then null; end $$;
+
 -- 3) حاوية خاصة للمرفقات (العقود والإيصالات والنسخ الاحتياطية)
 insert into storage.buckets (id, name, public, file_size_limit)
 values ('hassil', 'hassil', false, 52428800)
